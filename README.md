@@ -11,13 +11,17 @@ or macOS host and only the parts whose binaries exist will activate.
 
 ### Shell & productivity
 - **Zsh + Oh My Zsh** with the `agnoster` theme
-- **kube-ps1** — shows current context and namespace in `RPROMPT`
+- **kube-ps1** — shows current context and namespace in `RPROMPT`;
+  production contexts are red, the rest green (`KUBE_PROD_PATTERN` to adjust)
+- **zsh-autosuggestions** and **zsh-syntax-highlighting**, when installed
+- 100k lines of saved history
 - **HTTP_PROXY indicator** — shows proxy port in the prompt when set
 - **fzf** — `Ctrl-R` history, `Ctrl-T` file search
 
 ### Kubernetes tooling
 - **kubectl**, **Helm v3**
-- **Krew** with `kubectl-ctx` and `kubectl-ns` plugins
+- **Krew** plugins: `ctx`, `ns`, `cnpg`, `node-shell`, `oidc-login`,
+  `socks5-proxy`, `stern`
 - **Argo CD CLI** integration (see below)
 - **Argo Rollouts** completion (when `kubectl-argo-rollouts` is installed)
 
@@ -26,8 +30,15 @@ or macOS host and only the parts whose binaries exist will activate.
   errors on minimal hosts.
 - `k argocd ...` and `k argo rollouts ...` autocomplete correctly via a
   custom dispatcher that bridges kubectl plugin completion gaps.
+- **krew plugins** complete too, which kubectl doesn't do by itself:
+  subcommands and flags for `cnpg`, `oidc-login` and `stern`; node names for
+  `node-shell`; contexts and namespaces for `ctx` / `ns`.
 - Argo CD app **names** and **revision SHAs** complete dynamically (the
   argocd CLI itself doesn't ship this) with a 30s cache.
+
+### Fast startup
+- Completion scripts are generated once and cached.
+- `nvm` loads on first use; the default `node` is on `$PATH` right away.
 
 ---
 
@@ -93,6 +104,17 @@ ARGOCD_VERSION=v3.3.9 ~/zshrc/setup.sh        # pin to cluster version
 INSTALL_ARGOCD=no ~/zshrc/setup.sh            # skip argocd
 INSTALL_ARGO_ROLLOUTS=no ~/zshrc/setup.sh     # skip rollouts plugin
 INSTALL_ZSHRC=no ~/zshrc/setup.sh             # don't touch ~/.zshrc
+KREW_PLUGINS="ctx ns stern" ~/zshrc/setup.sh  # choose krew plugins
+```
+
+### Machine-specific settings
+
+Put private or per-host settings in `~/.zshrc.local`. It is sourced last and
+`setup.sh` never touches it, for example:
+
+```bash
+export KUBECTL_NODE_SHELL_IMAGE=registry.example.com/alpine:latest
+export KUBECTL_NODE_SHELL_IMAGE_PULL_SECRET_NAME=my-pull-secret
 ```
 
 ---
@@ -102,14 +124,15 @@ INSTALL_ZSHRC=no ~/zshrc/setup.sh             # don't touch ~/.zshrc
 1. **Detects OS** — Linux or macOS.
 2. **Installs base packages** via `apt`, `dnf`, `yum`, `pacman`, or `brew`:
    git, curl, zsh, tar, unzip, ca-certificates, fzf.
-3. **Installs Oh My Zsh** (skips if already present).
+3. **Installs Oh My Zsh**, zsh-autosuggestions and zsh-syntax-highlighting
+   (skips if already present).
 4. **Installs latest kubectl** to `/usr/local/bin`.
 5. **Installs latest Helm v3**.
 6. **Installs latest Argo CD CLI** (`ARGOCD_VERSION=` to pin, `INSTALL_ARGOCD=no` to skip).
-7. **Installs latest `kubectl-argo-rollouts`** + generates `~/.argo-rollouts-completion.zsh`
+7. **Installs latest `kubectl-argo-rollouts`**
    (`ARGO_ROLLOUTS_VERSION=` / `INSTALL_ARGO_ROLLOUTS=no`).
 8. **Installs kube-ps1** to `~/.kube-ps1`.
-9. **Installs Krew** + the `ctx` and `ns` plugins.
+9. **Installs Krew** + the plugins listed above (`KREW_PLUGINS=` to choose).
 10. **Installs `.zshrc`** from the repo into `$HOME` (backs up any existing
     non-symlink). Skip with `INSTALL_ZSHRC=no`.
 
@@ -141,10 +164,12 @@ check, so missing tools don't produce errors or block shell startup:
 | Helm completion | `helm` on `$PATH` |
 | Argo CD completion + `kargo` + smart completions | both `argocd` and `kubectl` on `$PATH` |
 | Argo Rollouts completion | `kubectl-argo-rollouts` on `$PATH` |
-| kube-ps1 prompt | `~/.kube-ps1/kube-ps1.sh` exists |
-| `myenv` (Python venv) alias | `~/Tensorflow/.env/` exists |
+| krew plugin completion | the plugin is installed |
+| kube-ps1 prompt | oh-my-zsh plugin, or `~/.kube-ps1/kube-ps1.sh` exists |
+| nvm | `~/.nvm/nvm.sh` exists |
+| Steam / Proton variables | `~/.steam/steam` exists |
+| `myenv` (Python venv) alias | `~/.env/bin/activate` exists |
 | `proton` alias | Proton binary exists |
-| CUDA `LD_LIBRARY_PATH` | `/usr/local/cuda/lib64` exists |
 
 `PATH` is managed with `typeset -U path` so entries auto-dedupe — safe to
 re-source the rc file repeatedly.
@@ -169,6 +194,9 @@ Try:
 |---------|--------|
 | `kctx`  | Switch kubectl context (krew plugin) |
 | `kns`   | Switch namespace (krew plugin) |
+| `kpg status <cluster>` | CloudNativePG (`kubectl cnpg`) |
+| `knode <TAB>` | Shell on a node (`kubectl node-shell`) |
+| `kstern <pod-query>` | Tail logs from many pods (`kubectl stern`) |
 | `Ctrl-R` | fzf history search |
 | `Ctrl-T` | fzf file search |
 | `kargo app list` | List Argo CD apps in core mode |
@@ -184,7 +212,7 @@ Try:
 You probably edited `.zshrc` and need to clear the completion cache:
 
 ```bash
-rm -f ~/.zcompdump* && exec zsh
+rm -f ~/.zcompdump* ~/.oh-my-zsh/cache/completions/_* && exec zsh
 ```
 
 zsh prefers a compiled `.zwc` dump over the live config — stale dumps

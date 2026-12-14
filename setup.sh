@@ -3,7 +3,7 @@ set -euo pipefail
 
 # --------------------------------------------
 # Kubernetes + Zsh Environment Bootstrap Script
-# Installs: Oh My Zsh, kube-ps1, krew (ctx, ns),
+# Installs: Oh My Zsh, kube-ps1, krew + plugins,
 # kubectl, helm, argocd, argo-rollouts, fzf
 #
 # Overrides via env:
@@ -11,14 +11,25 @@ set -euo pipefail
 #   ARGO_ROLLOUTS_VERSION=v1.7.2 (default: latest)
 #   INSTALL_ARGOCD=no       (skip argocd)
 #   INSTALL_ARGO_ROLLOUTS=no
+#   KREW_PLUGINS="ctx ns"   (default: all plugins listed below)
 # --------------------------------------------
 
 msg() { printf "\033[1;32m==>\033[0m %s\n" "$*"; }
 err() { printf "\033[1;31m[ERR]\033[0m %s\n" "$*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+# install_binary <name> <url>: download to /usr/local/bin, owned by root
+install_binary() {
+  curl -fsSLo "$TMP_DIR/$1" "$2"
+  sudo install -m 0755 "$TMP_DIR/$1" "/usr/local/bin/$1"
+}
+
 OS="$(uname -s)"
 ARCH="$(uname -m)"
+KREW_PLUGINS="${KREW_PLUGINS:-ctx ns cnpg node-shell oidc-login socks5-proxy stern}"
 
 # Normalize arch
 case "$ARCH" in
@@ -55,9 +66,6 @@ install_pkgs_macos() {
   fi
   msg "Installing base packages via brew..."
   brew install git curl zsh gnu-tar unzip fzf
-  if have gtar && ! have tar; then
-    alias tar=gtar
-  fi
 }
 
 # --- Oh My Zsh ---
@@ -72,6 +80,17 @@ install_ohmyzsh() {
   msg "Oh My Zsh installed."
 }
 
+# --- Oh My Zsh extra plugins (the .zshrc enables them if present) ---
+install_zsh_plugins() {
+  local plugin dir
+  for plugin in zsh-autosuggestions zsh-syntax-highlighting; do
+    dir="${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}/plugins/${plugin}"
+    [ -d "$dir" ] && { msg "${plugin} already installed"; continue; }
+    msg "Installing ${plugin} ..."
+    git clone --depth 1 "https://github.com/zsh-users/${plugin}.git" "$dir" || err "Could not install ${plugin}"
+  done
+}
+
 # --- kubectl ---
 install_kubectl() {
   if have kubectl; then
@@ -80,10 +99,8 @@ install_kubectl() {
   fi
   msg "Installing kubectl ..."
   PLATFORM=$([ "$OS" = "Darwin" ] && echo "darwin" || echo "linux")
-  KUBECTL_VERSION="$(curl -fsSL https://storage.googleapis.com/kubernetes-release/release/stable.txt)"
-  curl -fsSLo /tmp/kubectl "https://storage.googleapis.com/kubernetes-release/release/${KUBECTL_VERSION}/bin/${PLATFORM}/${ARCH_NORM}/kubectl"
-  chmod +x /tmp/kubectl
-  sudo mv /tmp/kubectl /usr/local/bin/kubectl
+  KUBECTL_VERSION="$(curl -fsSL https://dl.k8s.io/release/stable.txt)"
+  install_binary kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/${PLATFORM}/${ARCH_NORM}/kubectl"
   msg "kubectl installed: $(kubectl version --client 2>/dev/null | head -1)"
 }
 
@@ -104,9 +121,7 @@ install_argocd() {
   platform=$([ "$OS" = "Darwin" ] && echo "darwin" || echo "linux")
   asset="argocd-${platform}-${ARCH_NORM}"
   msg "Installing argocd ${ver} (${asset}) ..."
-  curl -fsSLo /tmp/argocd "https://github.com/argoproj/argo-cd/releases/download/${ver}/${asset}"
-  chmod +x /tmp/argocd
-  sudo mv /tmp/argocd /usr/local/bin/argocd
+  install_binary argocd "https://github.com/argoproj/argo-cd/releases/download/${ver}/${asset}"
   msg "argocd installed: $(argocd version --client --short 2>/dev/null | head -1)"
 }
 
@@ -127,13 +142,7 @@ install_argo_rollouts() {
   platform=$([ "$OS" = "Darwin" ] && echo "darwin" || echo "linux")
   asset="kubectl-argo-rollouts-${platform}-${ARCH_NORM}"
   msg "Installing kubectl-argo-rollouts ${ver} (${asset}) ..."
-  curl -fsSLo /tmp/kubectl-argo-rollouts "https://github.com/argoproj/argo-rollouts/releases/download/${ver}/${asset}"
-  chmod +x /tmp/kubectl-argo-rollouts
-  sudo mv /tmp/kubectl-argo-rollouts /usr/local/bin/kubectl-argo-rollouts
-  # Optional completion script (the .zshrc sources it if present)
-  if kubectl-argo-rollouts completion zsh > "$HOME/.argo-rollouts-completion.zsh" 2>/dev/null; then
-    msg "Generated ~/.argo-rollouts-completion.zsh"
-  fi
+  install_binary kubectl-argo-rollouts "https://github.com/argoproj/argo-rollouts/releases/download/${ver}/${asset}"
   msg "kubectl-argo-rollouts installed: $(kubectl-argo-rollouts version 2>/dev/null | head -1)"
 }
 
@@ -175,8 +184,7 @@ install_krew() {
   fi
   msg "Installing krew ..."
   OS_LOWER="$(uname | tr '[:upper:]' '[:lower:]')"
-  KREW_TMP="$(mktemp -d)"
-  pushd "$KREW_TMP" >/dev/null
+  pushd "$TMP_DIR" >/dev/null
   KREW_TAR="krew-${OS_LOWER}_${ARCH_NORM}.tar.gz"
   curl -fsSLO "https://github.com/kubernetes-sigs/krew/releases/latest/download/${KREW_TAR}"
   tar zxvf "${KREW_TAR}" >/dev/null
@@ -189,19 +197,13 @@ install_krew() {
 # --- krew plugins ---
 install_krew_plugins() {
   export PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"
-  msg "Installing krew plugins: ctx, ns ..."
-  kubectl krew install ctx ns >/dev/null 2>&1 || true
+  local plugin
+  for plugin in $KREW_PLUGINS; do
+    msg "Installing krew plugin: ${plugin} ..."
+    kubectl krew install "$plugin" >/dev/null 2>&1 || err "Could not install krew plugin: ${plugin}"
+  done
   msg "Installed krew plugins:"
   kubectl krew list || true
-}
-
-# --- Docker completion hint ---
-hint_docker_completion() {
-  if have docker; then
-    msg "Docker CLI found. zsh completion will work."
-  else
-    msg "Docker CLI not found. Install Docker if you need completion."
-  fi
 }
 
 # --- Main flow ---
@@ -212,6 +214,7 @@ case "$OS" in
 esac
 
 install_ohmyzsh
+install_zsh_plugins
 install_kubectl
 install_helm
 install_argocd
@@ -220,22 +223,27 @@ ensure_fzf
 install_kube_ps1
 install_krew
 install_krew_plugins
-hint_docker_completion
 
 # Install the .zshrc from this repo if running from a checkout
-if [ -f "${BASH_SOURCE%/*}/.zshrc" ] && [ "${INSTALL_ZSHRC:-yes}" != "no" ]; then
-  if [ -f "$HOME/.zshrc" ] && [ ! -L "$HOME/.zshrc" ]; then
-    cp "$HOME/.zshrc" "$HOME/.zshrc.bak.$(date +%s)"
-    msg "Existing ~/.zshrc backed up"
+REPO_ZSHRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.zshrc"
+if [ -f "$REPO_ZSHRC" ] && [ "${INSTALL_ZSHRC:-yes}" != "no" ]; then
+  if [ "$REPO_ZSHRC" -ef "$HOME/.zshrc" ]; then
+    msg "$HOME/.zshrc already links to this repo"
+  else
+    if [ -f "$HOME/.zshrc" ] && [ ! -L "$HOME/.zshrc" ]; then
+      cp "$HOME/.zshrc" "$HOME/.zshrc.bak.$(date +%s)"
+      msg "Existing ~/.zshrc backed up"
+    fi
+    rm -f "$HOME/.zshrc"   # replace a symlink instead of writing through it
+    cp "$REPO_ZSHRC" "$HOME/.zshrc"
+    msg "Installed ~/.zshrc from repo"
   fi
-  cp "${BASH_SOURCE%/*}/.zshrc" "$HOME/.zshrc"
-  msg "Installed ~/.zshrc from repo"
 fi
 
 msg "All done!
 - Oh My Zsh at ~/.oh-my-zsh
 - kube-ps1 at ~/.kube-ps1
-- krew at ~/.krew (ctx, ns plugins installed)
+- krew at ~/.krew (plugins: ${KREW_PLUGINS})
 - kubectl, helm, fzf installed
 - argocd installed (skip with INSTALL_ARGOCD=no)
 - kubectl-argo-rollouts installed (skip with INSTALL_ARGO_ROLLOUTS=no)
