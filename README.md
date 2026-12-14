@@ -5,6 +5,8 @@ Argo CD, kube-ps1, fzf — that **gracefully skips any tool that isn't
 installed on the current machine**. Drop the same `.zshrc` onto any Linux
 or macOS host and only the parts whose binaries exist will activate.
 
+![Demo: completing contexts, namespaces, nodes and krew plugins, with production contexts in red](docs/demo.gif)
+
 ---
 
 ## Features
